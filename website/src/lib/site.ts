@@ -16,5 +16,6 @@ export const checksumsUrl = `${releases}/SHA256SUMS`;
 export const securityUrl = `${repo}/blob/main/SECURITY.md`;
 export const readmeUrl = `${repo}#readme`;
 export const exampleConfigUrl = `${repo}/blob/main/roost.example.toml`;
+export const reverseProxyUrl = `${repo}/blob/main/deploy/reverse-proxy.md`;
 
 export const licence = 'Apache-2.0';

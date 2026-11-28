@@ -75,6 +75,9 @@ claude mcp add --transport http roost https://roost.internal:8484/mcp \
 **REST** suits RAG pipelines, scripts, and frameworks without MCP. The spec is at
 `/openapi.json`, and the same token, access rules, and audit log apply.
 
+Already running a web server? The [reverse-proxy deployment guide](deploy/reverse-proxy.md)
+shows how to serve MCP and REST under `/roost/` alongside your existing services.
+
 ### MCP tools
 
 All tools are read-only.

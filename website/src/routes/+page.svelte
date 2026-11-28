@@ -7,7 +7,7 @@
 	import LeakToy from '#lib/components/LeakToy.svelte';
 	import SearchToy from '#lib/components/SearchToy.svelte';
 	import SetupToy from '#lib/components/SetupToy.svelte';
-	import { checksumsUrl, exampleConfigUrl, licence, readmeUrl, repo, securityUrl } from '#lib/site.ts';
+	import { checksumsUrl, exampleConfigUrl, licence, readmeUrl, repo, reverseProxyUrl, securityUrl } from '#lib/site.ts';
 
 	const timings = [
 		{ what: 'A rare word', ms: 21, p95: null },
@@ -303,6 +303,13 @@
 				]}
 			/>
 			<p class="small"><code>install.sh</code> verifies everything against <a href={checksumsUrl}>SHA256SUMS</a> and installs the <code>.deb</code> or <code>.rpm</code> package when the machine supports one (the package ships the hardened systemd unit), falling back to the single binary. Scripting a headless box? Use <code>roost init</code> (writes <a href={exampleConfigUrl}>roost.example.toml</a>) and <code>roost token create</code> instead. Save any generated token, it’s shown only once.</p>
+			<div class="deployment">
+				<h3>Deployment help</h3>
+				<p>
+					Already running a web server? Serve Roost at <code>/roost/</code> without moving your other services.
+					The <a href={reverseProxyUrl}>reverse-proxy deployment guide</a> has examples for Nginx, Apache HTTP Server, and Caddy.
+				</p>
+			</div>
 		</div>
 	</div>
 </Insert>
@@ -551,6 +558,9 @@
 	.small {
 		margin-top: 14px;
 		font-size: 0.98em;
+	}
+	.deployment a:hover {
+		text-decoration-color: currentColor;
 	}
 
 	footer {
