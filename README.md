@@ -33,6 +33,9 @@ binary to `/usr/local/bin` (or `~/.local/bin`). Pin a version with
 `| sh -s -- v1.2.3`, or force a path with `| sh -s -- --pkg archive` (or
 `deb`/`rpm`).
 
+For a server that starts on boot, follow the [Linux service guide](deploy/services.md)
+after installing. Configure your collections before starting the service.
+
 Or build from source:
 
 ```sh
@@ -157,14 +160,27 @@ roost token revoke ID
 
 Flags go before positional arguments, as in `roost token revoke --config x.toml ID`.
 
+Commands that load configuration (including `setup` and `explore`) use the
+first of: `--config PATH`, `$ROOST_CONFIG`, `./roost.toml`, then
+`/etc/roost/roost.toml`. An unreadable or invalid config does not fall back to
+another file. `roost init` writes `./roost.toml` unless you specify a path with
+`--config` or `$ROOST_CONFIG`.
+
+`roost setup` shows the selected config path, collections, and settings in the
+configurator. `roost setup --wizard` prefills the guided steps from the same file.
+Setup needs access to both the config and its index. For initial package setup,
+follow the [Linux service guide](deploy/services.md) so the database is created
+by the `roost` account. Saves keep the system config's owner, group, and
+permissions so the service can still read it. Local config saves use mode `0600`.
+
 ## Deploying
 
 - **Binaries & packages:** `task release` cross-compiles for Linux (amd64 and arm64)
   and builds `.deb` and `.rpm` packages; pushing a `v*` git tag publishes them
   to GitHub Releases after CI runs `task test`, `task race`, and `task e2e`
   against the tagged commit.
-- **systemd:** `deploy/roost.service` is hardened and blocks outbound traffic at
-  the OS level.
+- **Linux services:** [Start Roost now and at boot](deploy/services.md) with the
+  hardened systemd unit or the OpenRC service for distributions such as Alpine.
 - **Container:** see the `Dockerfile`. The image holds only the binary.
 - **Air-gapped builds:** `task offline-bundle` packages the source with every
   dependency.

@@ -67,7 +67,7 @@ tasks:
       - scripts/package.sh
 
   package-test:
-    desc: Test .deb and .rpm packages (structure and container apt/dnf repo install & upgrade)
+    desc: Test .deb/.rpm installs and upgrades and OpenRC service startup in containers
     env:
       VERSION: "{{.VERSION}}"
       PLATFORMS: "{{.PLATFORMS}}"

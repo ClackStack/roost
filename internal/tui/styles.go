@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ClackStack/roost/internal/config"
 	"github.com/ClackStack/roost/internal/store"
@@ -133,6 +134,48 @@ func newTextInput(placeholder, value string, width int, isDark bool) textinput.M
 		ti.SetValue(value)
 	}
 	return ti
+}
+
+func (s styles) forWizard() styles {
+	// Keep essential text legible even if the terminal doesn't report its background.
+	s.title = s.title.UnsetForeground()
+	s.label = s.label.UnsetForeground()
+	s.cursor = s.cursor.UnsetForeground()
+	s.warn = s.warn.UnsetForeground()
+	s.err = s.err.UnsetForeground()
+	s.ok = s.ok.UnsetForeground()
+	s.secretBox = s.secretBox.UnsetForeground()
+	return s
+}
+
+func (s styles) wizardKeys(width int, actions ...string) string {
+	var b strings.Builder
+	used := 0
+	const separator = "  ·  "
+	sepWidth := ansi.StringWidth(separator)
+	for _, action := range actions {
+		key, label, _ := strings.Cut(action, " ")
+		size := ansi.StringWidth(action)
+		if used != 0 {
+			if used+sepWidth+size > width {
+				b.WriteByte('\n')
+				used = 0
+			} else {
+				b.WriteString(s.muted.Render(separator))
+				used += sepWidth
+			}
+		}
+		b.WriteString(s.label.Render(key) + " " + label)
+		used += size
+	}
+	return b.String()
+}
+
+func wizardFocus(s styles, focused bool) string {
+	if focused {
+		return s.cursor.Render("> ")
+	}
+	return "  "
 }
 
 func suggestCollectionName(dirPath string) string {

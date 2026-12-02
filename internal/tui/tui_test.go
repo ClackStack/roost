@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ClackStack/roost/internal/auth"
 	"github.com/ClackStack/roost/internal/config"
@@ -385,6 +388,14 @@ func TestWizardEndToEndCreatesConfigAndToken(t *testing.T) {
 	if !strings.Contains(h.view(), h.m.wizard.lastSecret) {
 		t.Error("expected generated secret displayed on Finish screen")
 	}
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 20}, false)
+	assertWizardView(t, h.view(), 60, 20, h.m.wizard.lastSecret, "Copy this token now", "c Client commands", "d Open configurator", "q Quit")
+	h.press("c")
+	assertWizardView(t, h.view(), 60, 20, "Client commands", "roost serve --config", "Esc Back to finish")
+	h.press("pgdown", "pgdown")
+	assertWizardView(t, h.view(), 60, 20, "Test over HTTP", "Esc Back to finish")
+	h.press("esc")
+	assertWizardView(t, h.view(), 60, 20, h.m.wizard.lastSecret, "Setup complete")
 
 	// Trigger index completion message cleanly and verify report.
 	idxMsg := runIndexCmd(t.Context(), h.m.indexFn, &h.m.wizard.cfg, h.m.st)()
@@ -427,6 +438,95 @@ func TestWizardRejectsDataDirOverlap(t *testing.T) {
 	}
 	if len(h.m.wizard.cfg.Collections) != 0 {
 		t.Fatalf("collections modified despite overlap: %+v", h.m.wizard.cfg.Collections)
+	}
+}
+
+func assertWizardView(t *testing.T, view string, width, height int, want ...string) string {
+	t.Helper()
+	plain := ansi.Strip(view)
+	if w, h := lipgloss.Size(view); w > width || h > height {
+		t.Errorf("wizard uses %d×%d cells in %d×%d terminal:\n%s", w, h, width, height, plain)
+	}
+	for _, text := range want {
+		if !strings.Contains(plain, text) {
+			t.Errorf("wizard missing %q:\n%s", text, plain)
+		}
+	}
+	return plain
+}
+
+func TestWizardLayoutKeepsFocusAndActionsVisible(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		dark          bool
+	}{
+		{"compact dark", 60, 20, true},
+		{"compact light", 60, 20, false},
+		{"standard light", 80, 24, false},
+		{"wide dark", 120, 32, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), strings.Repeat("資料", 40), "projects")
+			docs := filepath.Join(dir, "docs")
+			if err := os.MkdirAll(docs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			h := newTestHarness(t, Options{ConfigPath: filepath.Join(dir, "roost.toml")})
+			h.m.wizard.setSize(tc.width, tc.height, defaultStyles(tc.dark))
+			check := func(want ...string) string {
+				return assertWizardView(t, h.view(), tc.width, tc.height, want...)
+			}
+			check("Step 1 of 7", "Welcome", "Enter Begin setup")
+			h.press("enter")
+			h.m.wizard.dataDirInput.SetValue(dir)
+			check("Step 2 of 7", "> Data directory", "document text in plaintext", "Enter Continue")
+			h.press("ctrl+b")
+			check("Choose the data directory", "docs/", "Space Choose this folder", "Esc Cancel")
+			h.press("/")
+			check("Go to path", "Tab Complete path", "Esc Back")
+			h.press("esc")
+			h.submit("esc")
+			h.m.wizard.dataDirInput.SetValue(filepath.Join(dir, "state"))
+			h.press("enter")
+			check("Step 3 of 7", "No collections yet", "Enter/a Add folder")
+			h.press("enter", "tab")
+			check("Add collection", "> [ Browse folders", "Ctrl+S Save collection")
+			h.submit("esc")
+			for i := range 30 {
+				name := fmt.Sprintf("docs-%02d", i)
+				h.m.wizard.cfg.Collections = append(h.m.wizard.cfg.Collections, config.Collection{Name: name, Path: filepath.Join(docs, name)})
+				h.press("down")
+			}
+			check("> docs-29", "of 30 collections", "Enter Continue")
+			h.press("enter")
+			check("Step 4 of 7", "> (*) This machine only", "Enter Continue")
+			h.press("down", "down", "down", "space", "down")
+			check("(*) Custom address", "> Listen address", "Private key file", "Esc Back")
+			h.press("up", "up", "up", "up", "enter")
+			check("Step 5 of 7", "> [ ] Enable embeddings", "sends document text", "Enter/Space Toggle")
+			h.press("space", "down")
+			check("[x] Enable embeddings", "> Endpoint", "Allow a public endpoint", "Esc Back")
+			h.press("up", "space", "down", "enter")
+			first := check("Step 6 of 7", "Rows 1–", "Enter/s Save config")
+			h.press("pgdown")
+			if next := check("Enter/s Save config"); next == first || strings.Contains(next, "Rows 1–") {
+				t.Error("review did not scroll down a page")
+			}
+			h.press("pgup")
+			if got := check("Rows 1–", "Esc Back"); got != first {
+				t.Error("review did not return to the first page")
+			}
+
+			h.m.wizard.step = wizFinish
+			tm := newTokenCreator("test", h.m.wizard.cfg.CollectionNames(), h.m.wizard.styles, wizardWidth(tc.width))
+			h.m.wizard.tokModal = &tm
+			h.press("tab", "space")
+			for range 30 {
+				h.press("down")
+			}
+			check("Step 7 of 7", "> [x] docs-29", "of 30 collections", "Esc Cancel")
+		})
 	}
 }
 
@@ -633,15 +733,113 @@ func TestConfiguratorCollectionsTokensAuditStatusSettings(t *testing.T) {
 	}
 }
 
-func TestForceWizardOnExistingAndInvalidConfig(t *testing.T) {
+func TestSetupAndExploreLoadCurrentConfig(t *testing.T) {
 	base := t.TempDir()
-	cfgPath := filepath.Join(base, "roost.toml")
-	docsDir := filepath.Join(base, "docs")
-	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+	t.Chdir(base)
+	t.Setenv("ROOST_CONFIG", "")
+	cfg := config.Default()
+	cfg.Storage.DataDir = filepath.Join(base, "index")
+	cfg.Collections = []config.Collection{{Name: "company_docs", Path: filepath.Join(base, "docs")}}
+	cfg.Server.Listen = "127.0.0.1:9443"
+	if err := config.Save("roost.toml", &cfg); err != nil {
 		t.Fatal(err)
 	}
 
-	// Broken config: normal launch must error with helpful hint; ForceWizard launches wizard.
+	setup := newTestHarness(t, Options{})
+	if setup.m.inWizard || !strings.Contains(setup.view(), "roost.toml") || !strings.Contains(setup.view(), "company_docs") {
+		t.Fatalf("setup did not display the current path and collection:\n%s", setup.view())
+	}
+	setup.press("5")
+	if !strings.Contains(setup.view(), cfg.Server.Listen) {
+		t.Fatalf("setup did not display the configured listener:\n%s", setup.view())
+	}
+	setup.m.Close()
+
+	explore := newTestHarness(t, Options{RequireConfig: true, InitialTab: "explore"})
+	if explore.m.inWizard || explore.m.dash.tab != tabExplore || !reflect.DeepEqual(explore.m.dash.cfg, &cfg) {
+		t.Fatal("explore did not open the current config on the Explore tab")
+	}
+}
+
+func TestForceWizardPrefillsAndPreservesConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		embeddingOn     bool
+		disableOnReview bool
+	}{
+		{name: "disabled"},
+		{name: "enabled", embeddingOn: true},
+		{name: "turned off", embeddingOn: true, disableOnReview: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			t.Chdir(base)
+			cfgPath := "custom.toml"
+			t.Setenv("ROOST_CONFIG", cfgPath)
+			want := config.Default()
+			want.Storage.DataDir = filepath.Join(base, "existing index ")
+			want.Collections = []config.Collection{{Name: "policies", Path: filepath.Join(base, "docs"), Exclude: []string{"drafts"}}}
+			want.Server = config.Server{Listen: "192.168.1.2:9443", TLSCert: "internal.crt", TLSKey: "internal.key"}
+			want.Embeddings = config.Embeddings{
+				Enabled: tc.embeddingOn, Endpoint: "https://embeddings.example.test", Model: "saved-model", APIKeyEnv: "EMBED_KEY",
+				BatchSize: 12, Timeout: config.Duration{Duration: 25 * time.Second}, AllowPublicEndpoint: true,
+			}
+			want.Index.Watch = false
+			want.Audit = config.Audit{JSONLPath: filepath.Join(base, "events.jsonl")}
+			if err := config.Save(cfgPath, &want); err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.Open(want.Storage.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Close()
+
+			h := newTestHarness(t, Options{ForceWizard: true})
+			if !h.m.inWizard || !strings.Contains(h.view(), cfgPath) || !strings.Contains(h.view(), "Loaded existing settings") {
+				t.Fatalf("wizard did not display the existing config path:\n%s", h.view())
+			}
+			h.press("enter")
+			if h.m.wizard.dataDirInput.Value() != want.Storage.DataDir || !strings.Contains(h.view(), "Existing database found") {
+				t.Fatalf("wizard did not display the current storage:\n%s", h.view())
+			}
+			h.press("enter")
+			if !strings.Contains(h.view(), "policies") {
+				t.Fatalf("wizard did not display the configured collection:\n%s", h.view())
+			}
+			h.press("enter")
+			if !strings.Contains(h.view(), want.Server.Listen) || !strings.Contains(h.view(), want.Server.TLSCert) {
+				t.Fatalf("wizard did not display server and TLS settings:\n%s", h.view())
+			}
+			h.press("enter")
+			if h.m.wizard.embEnabled != want.Embeddings.Enabled || (tc.embeddingOn && !strings.Contains(h.view(), "saved-model")) {
+				t.Fatalf("wizard did not display configured embedding settings:\n%s", h.view())
+			}
+			if tc.disableOnReview {
+				h.press("enter", "esc", "tab", "space", "tab") // Review, back, disable, Next.
+				want.Embeddings.Enabled = false
+			}
+			h.press("enter")
+			if h.m.wizard.step != wizReview || !strings.Contains(h.m.wizard.reviewTOML, "saved-model") {
+				t.Fatalf("wizard did not retain embedding settings during review:\n%s", h.view())
+			}
+			h.submit("enter")
+			if h.m.wizard.step != wizFinish {
+				t.Fatalf("save failed:\n%s", h.view())
+			}
+			got, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, &want) {
+				t.Fatalf("saved config = %+v, want %+v", got, &want)
+			}
+		})
+	}
+}
+
+func TestForceWizardReportsInvalidConfigBeforeStartingOver(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "roost.toml")
 	if err := os.WriteFile(cfgPath, []byte("unknown_bad_key = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -652,8 +850,41 @@ func TestForceWizardOnExistingAndInvalidConfig(t *testing.T) {
 	if !h.m.inWizard {
 		t.Fatal("expected wizard mode with ForceWizard=true")
 	}
-	if !strings.Contains(h.view(), "already exists") {
-		t.Fatalf("expected overwrite warning when ForceWizard=true on existing file:\n%s", h.view())
+	if !strings.Contains(h.view(), "unknown_bad_key") || !strings.Contains(h.view(), "starts with defaults") {
+		t.Fatalf("wizard did not explain why it could not use the existing config:\n%s", h.view())
+	}
+}
+
+func TestForceWizardDoesNotIgnoreConfigReadErrors(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "roost.toml")
+	if err := os.Symlink("missing.toml", cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	_, err := newAppModel(t.Context(), Options{ConfigPath: cfgPath, ForceWizard: true})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), cfgPath) {
+		t.Fatalf("newAppModel = %v, want read error for %s", err, cfgPath)
+	}
+}
+
+func TestSetupReportsInaccessibleIndex(t *testing.T) {
+	base := t.TempDir()
+	cfgPath := filepath.Join(base, "roost.toml")
+	cfg := config.Default()
+	cfg.Storage.DataDir = filepath.Join(base, "not-a-directory")
+	cfg.Collections = []config.Collection{{Name: "docs", Path: filepath.Join(base, "docs")}}
+	if err := os.WriteFile(cfg.Storage.DataDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(cfgPath, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newAppModel(t.Context(), Options{ConfigPath: cfgPath}); err == nil || !strings.Contains(err.Error(), cfg.Storage.DataDir) {
+		t.Fatalf("newAppModel = %v, want error for index path %s", err, cfg.Storage.DataDir)
+	}
+	h := newTestHarness(t, Options{ConfigPath: cfgPath, ForceWizard: true})
+	h.press("enter")
+	if !strings.Contains(h.view(), "Cannot check database:") || strings.Contains(h.view(), "Will create") {
+		t.Fatalf("wizard did not report inaccessible index:\n%s", h.view())
 	}
 }
 

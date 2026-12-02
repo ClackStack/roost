@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+
+description="Roost document server"
+command=/usr/local/bin/roost
+command_args="serve --config /etc/roost/roost.toml"
+command_user=roost:roost
+supervisor=supervise-daemon
+supervise_daemon_args="--no-new-privs"
+respawn_delay=5
+respawn_max=5
+respawn_period=60
+retry="TERM/30/KILL/5"
+error_logger="logger -t roost"
+
+depend() {
+  need localmount
+  use logger
+  after netmount
+}
+
+start_pre() {
+  checkpath --directory --owner roost:roost --mode 0700 /var/lib/roost
+}

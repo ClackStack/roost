@@ -276,6 +276,7 @@ printf "rpm %s\\n" "$*" >> "{self.log}"
         res = self.run_installer()
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("updating existing .deb installation", res.stdout)
+        self.assertNotIn("systemctl enable", res.stdout)
         self.assertIn("apt-get install -y --no-install-recommends", self.actions())
         self.assertIn("roost_0.2.0_amd64.deb", self.actions())
         self.assertFalse(stale.exists())
@@ -369,6 +370,8 @@ printf "rpm %s\\n" "$*" >> "{self.log}"
         self.assertIn("dnf install -y", self.actions())
         self.assertIn("roost-0.2.0-1.x86_64.rpm", self.actions())
         self.assertNotIn("dpkg", self.actions())
+        self.assertIn("sudo -u roost /usr/bin/roost token create", res.stdout)
+        self.assertIn("systemctl enable --now roost.service", res.stdout)
         # sudo -v should only be called once thanks to caching.
         self.assertEqual(self.actions().count("sudo -v"), 1)
 
@@ -394,6 +397,7 @@ printf "rpm %s\\n" "$*" >> "{self.log}"
         res = self.run_installer()
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertTrue((self.home / ".local/bin/roost").is_file())
+        self.assertIn("Run at boot with systemd or OpenRC:", res.stdout)
 
     def test_existing_deb_missing_pkg_in_release_errors_instead_of_binary_fallback(self):
         srv = MockReleaseServer("v0.1.0", include_pkgs=False)

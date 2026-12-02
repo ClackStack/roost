@@ -17,9 +17,9 @@ your collections, and create a collection-scoped token. In `roost.toml`
 listen = "127.0.0.1:8484"
 ```
 
-Start Roost with `roost serve`, or `sudo systemctl enable --now roost` for a
-package install. If the port is already in use, pick an unused loopback port and
-update your proxy rule to match.
+Start Roost with `roost serve`, or follow the [Linux service guide](services.md)
+to run it at boot. If the port is already in use, pick an unused loopback port
+and update your proxy rule to match.
 
 Use HTTPS on the existing web server so bearer tokens and documents aren't
 sent in cleartext. If clients connect by IP address, they need a trusted

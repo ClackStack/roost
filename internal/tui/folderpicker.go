@@ -10,7 +10,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type folderPickerDoneMsg struct {
@@ -387,10 +387,13 @@ func (m folderPickerModel) updateInput(msg tea.Msg) (folderPickerModel, tea.Cmd)
 }
 
 func (m folderPickerModel) View() string {
-	var b strings.Builder
-	b.WriteString(m.styles.title.Render(m.title))
-	b.WriteString("\n")
+	body, hints := m.contents()
+	return m.styles.panel.Width(max(42, m.width-4)).Render(m.styles.title.Render(m.title) + "\n" +
+		body + "\n\n" + m.styles.help.Render(strings.Join(hints, "  •  ")))
+}
 
+func (m folderPickerModel) contents() (string, []string) {
+	var b strings.Builder
 	meta := fmt.Sprintf("%d folders, %d files", m.dirCount, m.fileCount)
 	if m.hasRoostDB {
 		meta += "  " + m.styles.ok.Render("[existing roost.db]")
@@ -398,29 +401,23 @@ func (m folderPickerModel) View() string {
 	if m.showHidden {
 		meta += "  " + m.styles.muted.Render("[showing hidden]")
 	}
-	b.WriteString(m.styles.label.Render("Current folder: ") + m.styles.accent.Render(m.currentDir))
-	b.WriteString("\n")
-	b.WriteString(m.styles.muted.Render(meta))
-	b.WriteString("\n\n")
+	b.WriteString(m.styles.label.Render("Current folder") + "\n" + m.currentDir + "\n")
+	b.WriteString(m.styles.muted.Render(meta) + "\n\n")
 
 	if m.inputActive {
-		prompt := "Go to path: "
+		prompt := "Go to path"
+		enter := "Enter Open folder"
 		if m.createMode {
-			prompt = "New storage path: "
+			prompt = "New storage path"
+			enter = "Enter Use path"
+		} else if m.allowCreate {
+			enter = "Enter Open or use path"
 		}
-		b.WriteString(m.styles.label.Render(prompt))
-		b.WriteString(m.input.View())
-		b.WriteString("\n")
-		if m.allowCreate || m.createMode {
-			b.WriteString(m.styles.help.Render("Tab completes suggestion • Enter opens (or selects new path) • Esc back"))
-		} else {
-			b.WriteString(m.styles.help.Render("Tab completes suggestion • Enter jumps to directory • Esc back"))
-		}
-		b.WriteString("\n")
+		b.WriteString(m.styles.label.Render(prompt) + "\n" + m.input.View())
 		if m.statusErr != "" {
-			b.WriteString(m.styles.err.Render(m.statusErr) + "\n")
+			b.WriteString("\n\n" + m.styles.err.Render(m.statusErr))
 		}
-		return m.styles.panel.Width(max(40, m.width-4)).Render(b.String())
+		return b.String(), []string{enter, "Tab Complete path", "Esc Back"}
 	}
 
 	if m.readErr != "" {
@@ -443,7 +440,7 @@ func (m folderPickerModel) View() string {
 			if e.isSymlink {
 				label += "  [symlink - skipped inside collections]"
 			}
-			label = truncateText(label, listWidth-4)
+			label = ansi.Truncate(label, listWidth-4, "…")
 			if i == m.cursor {
 				b.WriteString(m.styles.selected.Render("> " + label))
 			} else if e.isSymlink {
@@ -463,21 +460,16 @@ func (m folderPickerModel) View() string {
 		b.WriteString("\n" + m.styles.err.Render(m.statusErr))
 	}
 
-	b.WriteString("\n")
 	hints := []string{
-		"↑/↓ move",
-		"Enter/→ open",
-		"Backspace/← up",
-		fmt.Sprintf("Space/y choose %s", filepath.Base(m.currentDir)),
-		"/ path",
+		"Space Choose this folder",
+		"Enter/→ Open",
+		"↑/↓ Move",
+		"← Parent folder",
+		"/ Enter path",
 	}
 	if m.allowCreate {
-		hints = append(hints, "c new path")
+		hints = append(hints, "c New path")
 	}
-	hints = append(hints, ". hidden", "Esc cancel")
-	b.WriteString(m.styles.help.Render(strings.Join(hints, "  •  ")))
-
-	return lipgloss.NewStyle().
-		Width(max(44, m.width-2)).
-		Render(m.styles.panel.Width(max(42, m.width-4)).Render(b.String()))
+	hints = append(hints, ". Hidden folders", "Esc Cancel")
+	return strings.TrimRight(b.String(), "\n"), hints
 }

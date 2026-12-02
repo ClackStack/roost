@@ -379,14 +379,17 @@ if [ -n "$pkg_kind" ]; then
   say "installed $installed_version as a $pkg_kind package: /usr/bin/roost"
   say "the package also installed /etc/roost/roost.toml (starter config) and"
   say "/usr/lib/systemd/system/roost.service (hardened unit)"
-  say ""
-  say "try it:"
-  say "  sudoedit /etc/roost/roost.toml           # set data_dir and collections"
-  say "  sudo roost token create --config /etc/roost/roost.toml --name alice --collections legal,hr"
-  say "  sudo systemctl enable --now roost         # serves http://127.0.0.1:8484"
+  if [ "$have" != "$pkg_kind" ]; then
+    say ""
+    say "On a systemd host, configure Roost, then start it now and at boot:"
+    say "  sudoedit /etc/roost/roost.toml                 # set your collections"
+    say "  sudo -u roost /usr/bin/roost token create --config /etc/roost/roost.toml --name alice --collections YOUR_COLLECTION"
+    say "  sudo systemctl enable --now roost.service"
+  fi
   say ""
   say "remove it later with: sudo $remove_cmd"
   say ""
+  say "Linux service setup: https://github.com/$repo/blob/main/deploy/services.md"
   say "docs: https://github.com/$repo#readme"
   exit 0
 fi
@@ -430,4 +433,5 @@ say "  $dest/roost init                    # writes roost.toml; set data_dir and
 say "  $dest/roost token create --name alice --collections legal,hr"
 say "  $dest/roost serve                   # serves http://127.0.0.1:8484"
 say ""
+say "Run at boot with systemd or OpenRC: https://github.com/$repo/blob/main/deploy/services.md"
 say "docs: https://github.com/$repo#readme"

@@ -18,9 +18,9 @@ no update checks, no model downloads.
 | `scripts/e2e.sh` | The real binary, including third-party code and extraction workers, makes no network connections during indexing, serving, and stdio sessions, measured with `strace` |
 | Positive control in `scripts/e2e.sh` | The same tracing does see connections when embeddings are on, and only to the configured endpoint |
 
-Do not rely on Roost alone for this. `deploy/roost.service` blocks outbound
-traffic at the OS level with `IPAddressDeny=any`, and a firewall rule is a good
-idea too.
+Do not rely on Roost alone for this. `deploy/roost.service` blocks non-loopback
+traffic at the OS level unless explicitly allowed. The OpenRC service does not
+apply this filter; use a host firewall for OS-level enforcement there.
 
 ### If you enable embeddings
 

@@ -1406,7 +1406,7 @@ func (m dashboardModel) updateSettingsTab(key tea.KeyPressMsg) (dashboardModel, 
 		m.flashErr = ""
 	case "s":
 		var cmd tea.Cmd
-		m, cmd, _ = m.saveConfig(m.draftCfg, "Saved "+m.cfgPath+" (mode 0600)")
+		m, cmd, _ = m.saveConfig(m.draftCfg, "Saved "+m.cfgPath)
 		return m, cmd
 	case "u":
 		m.draftCfg = m.cfg.Clone()

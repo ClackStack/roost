@@ -53,8 +53,12 @@ Commands:
   token revoke ID        Revoke a token
   version                Print the version
 
-Every command except version takes --config PATH (default: $ROOST_CONFIG, then ./roost.toml).
+Config lookup (first match): --config PATH, $ROOST_CONFIG, ./roost.toml,
+then /etc/roost/roost.toml. The init command writes ./roost.toml by default
+and does not look for the system config.
 `
+
+const configFlagHelp = "config file (default: $ROOST_CONFIG, then ./roost.toml, then /etc/roost/roost.toml)"
 
 func main() {
 	// The worker path must stay first: it runs on hostile input and must not
@@ -169,9 +173,9 @@ func (a *app) logEgress() {
 
 func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", "where to write the starter config (default: $ROOST_CONFIG, then ./roost.toml)")
 	fs.Parse(args)
-	path := config.Find(*cfgPath)
+	path := config.InitPath(*cfgPath)
 	if err := config.WriteExample(path); err != nil {
 		return err
 	}
@@ -181,11 +185,11 @@ func cmdInit(args []string) error {
 
 func cmdSetup(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
-	wizard := fs.Bool("wizard", false, "run the guided setup wizard even if config exists")
+	cfgPath := fs.String("config", "", configFlagHelp)
+	wizard := fs.Bool("wizard", false, "open the guided wizard with your current settings instead of the configurator")
 	fs.Parse(args)
 	return tui.Run(ctx, tui.Options{
-		ConfigPath:  config.Find(*cfgPath),
+		ConfigPath:  *cfgPath,
 		ForceWizard: *wizard,
 		Index:       indexWithConfig,
 		NewVectors:  vectorsWithConfig,
@@ -194,10 +198,10 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 func cmdExplore(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("explore", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	fs.Parse(args)
 	return tui.Run(ctx, tui.Options{
-		ConfigPath:    config.Find(*cfgPath),
+		ConfigPath:    *cfgPath,
 		RequireConfig: true,
 		InitialTab:    "explore",
 		Index:         indexWithConfig,
@@ -234,7 +238,7 @@ func indexWithConfig(ctx context.Context, cfg *config.Config, st *store.Store) (
 
 func cmdServe(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	fs.Parse(args)
 	a, err := open(*cfgPath)
 	if err != nil {
@@ -286,7 +290,7 @@ func cmdServe(ctx context.Context, args []string) error {
 
 func cmdMCP(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	fs.Parse(args)
 	secret := os.Getenv("ROOST_TOKEN")
 	if secret == "" {
@@ -322,7 +326,7 @@ func cmdMCP(ctx context.Context, args []string) error {
 
 func cmdIndex(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("index", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	prune := fs.Bool("prune", false, "allow removing all documents of an empty collection, and of collections no longer configured")
 	fs.Parse(args)
 	a, err := open(*cfgPath)
@@ -374,7 +378,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 
 func cmdStatus(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	limit := fs.Int("problems", 50, "maximum problem files to list")
 	fs.Parse(args)
 	a, err := open(*cfgPath)
@@ -435,7 +439,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 
 func cmdAudit(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("audit", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	n := fs.Int("n", 50, "entries to show")
 	fs.Parse(args)
 	a, err := open(*cfgPath)
@@ -461,7 +465,7 @@ func cmdToken(ctx context.Context, args []string) error {
 	}
 	sub, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("token "+sub, flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file")
+	cfgPath := fs.String("config", "", configFlagHelp)
 	name := fs.String("name", "", "who or what the token is for")
 	cols := fs.String("collections", "", "comma-separated collections")
 	all := fs.Bool("all", false, "grant every collection, including future ones")

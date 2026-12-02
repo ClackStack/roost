@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,6 +122,83 @@ func TestWriteExample(t *testing.T) {
 	}
 }
 
+func TestFindConfigPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	local := filepath.Join(dir, "roost.toml")
+	system := filepath.Join(dir, "etc", "roost.toml")
+	explicit := filepath.Join(dir, "explicit.toml")
+	env := filepath.Join(dir, "env.toml")
+	if err := os.Mkdir(filepath.Dir(system), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExample(system); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROOST_CONFIG", "")
+	if got := find("", local, system); got != system {
+		t.Fatalf("system fallback = %q, want %q", got, system)
+	}
+	if err := WriteExample(local); err != nil {
+		t.Fatal(err)
+	}
+	if got := find("", local, system); got != local {
+		t.Fatalf("local preference = %q, want %q", got, local)
+	}
+	t.Setenv("ROOST_CONFIG", env)
+	for _, tc := range []struct{ flag, want string }{{explicit, explicit}, {"", env}} {
+		got := find(tc.flag, local, system)
+		if got != tc.want {
+			t.Fatalf("find(%q) = %q, want %q", tc.flag, got, tc.want)
+		}
+		if _, err := Load(got); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("Load(%q) = %v, want error for missing override", got, err)
+		}
+		if path := InitPath(tc.flag); path != tc.want {
+			t.Fatalf("InitPath(%q) = %q, want %q", tc.flag, path, tc.want)
+		}
+	}
+	t.Setenv("ROOST_CONFIG", "")
+	if got := InitPath(""); got != "roost.toml" {
+		t.Fatalf("InitPath without override = %q, want roost.toml", got)
+	}
+	for _, path := range []string{local, system} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := find("", local, system); got != local {
+		t.Fatalf("default for new config = %q, want %q", got, local)
+	}
+}
+
+func TestFindDoesNotSkipBrokenLocalConfig(t *testing.T) {
+	dir := t.TempDir()
+	local := filepath.Join(dir, "roost.toml")
+	system := filepath.Join(dir, "system.toml")
+	t.Setenv("ROOST_CONFIG", "")
+	if err := WriteExample(system); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.toml", local); err != nil {
+		t.Fatal(err)
+	}
+	if got := find("", local, system); got != local {
+		t.Fatalf("find with dangling config = %q, want %q", got, local)
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(local, []byte("unknown_key = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := find("", local, system); got != local {
+		t.Fatalf("find with invalid config = %q, want %q", got, local)
+	}
+	if _, err := Load(local); err == nil || !strings.Contains(err.Error(), local) || !strings.Contains(err.Error(), "unknown config key") {
+		t.Fatalf("Load(%q) = %v, want unknown key error with config path", local, err)
+	}
+}
+
 func TestSaveRoundTripAndMode(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "sub", "roost.toml")
@@ -181,6 +259,20 @@ func TestSaveRoundTripAndMode(t *testing.T) {
 	}
 	if got.Embeddings != want.Embeddings {
 		t.Errorf("Embeddings = %+v, want %+v", got.Embeddings, want.Embeddings)
+	}
+
+	if err := os.Chmod(cfgPath, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(cfgPath, &want); err != nil {
+		t.Fatal(err)
+	}
+	fi, err = os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode of replaced local config = %o, want 0600", fi.Mode().Perm())
 	}
 
 	// Invalid config must fail without overwriting the working file.

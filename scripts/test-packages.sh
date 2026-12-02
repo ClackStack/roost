@@ -5,6 +5,7 @@
 #      local GPG-signed APT and DNF repos, fresh install, user/unit/config
 #      permissions, functional smoke run, N-1 -> N upgrade via `apt-get` /
 #      `dnf`, conffile preservation, and uninstall.
+#   3. OpenRC service startup and crash recovery on Alpine Linux.
 #
 # Pass --structural-only to skip container tests.
 set -euo pipefail
@@ -22,6 +23,7 @@ PLATFORMS="${PLATFORMS:-linux/amd64 linux/arm64}"
 DIST_DIR="${DIST_DIR:-dist}"
 APT_IMAGES="${APT_IMAGES-debian:bookworm-slim ubuntu:24.04}"
 RPM_IMAGES="${RPM_IMAGES-fedora:latest rockylinux:9}"
+OPENRC_IMAGE="${OPENRC_IMAGE-alpine:3.21}"
 
 case "$(uname -m)" in
   x86_64) host_arch="amd64"; host_rpm_arch="x86_64" ;;
@@ -244,6 +246,8 @@ apt-get upgrade -y -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="
 [ "$(roost version)" = "$expected_curr" ]
 [ "$(dpkg-query -W -f='${Version}\n' roost)" = "$expected_pkg_ver" ]
 grep -q '^# operator-preserved$' /etc/roost/roost.toml
+status_out="$(runuser -u roost -- sh -c 'cd /tmp/smoke/docs && unset ROOST_CONFIG && roost status')"
+grep -q '^legal[[:space:]]' <<<"$status_out"
 
 # 3. Remove keeps config and data
 apt-get remove -y -qq roost >/dev/null
@@ -351,6 +355,8 @@ dnf -y -q --disablerepo='*' --enablerepo=roost-test upgrade roost >/dev/null
 [ "$(roost version)" = "$expected_curr" ]
 [ "$(rpm -q --qf '%{VERSION}\n' roost)" = "$expected_pkg_ver" ]
 grep -q '^# operator-preserved$' /etc/roost/roost.toml
+status_out="$(runuser -u roost -- sh -c 'cd /tmp/smoke/docs && unset ROOST_CONFIG && roost status')"
+grep -q '^legal[[:space:]]' <<<"$status_out"
 
 # 3. Remove cleans binary without deleting data or user edits
 dnf -y -q remove roost >/dev/null
@@ -376,5 +382,64 @@ for img in $RPM_IMAGES; do
     /bin/bash /work/rpm-test.sh "$expected_roost_version"
   ok "DNF install, check-update, upgrade, conffile, remove passed on $img"
 done
+
+if [ -n "$OPENRC_IMAGE" ]; then
+  echo "== Part 3: OpenRC service checks ($OPENRC_IMAGE)"
+  cp "${curr_bin_matches[0]}" "$work/roost"
+  cp deploy/roost.initd "$work/roost.initd"
+  "$runtime" run --rm -i --tmpfs /run -v "$work:/work:ro" "$OPENRC_IMAGE" sh -eu <<'EOF'
+apk add --no-cache openrc >/dev/null
+addgroup -S roost
+adduser -S -D -H -h /var/lib/roost -s /bin/false -G roost roost
+install -m 0755 /work/roost /usr/local/bin/roost
+install -m 0755 /work/roost.initd /etc/init.d/roost
+install -d -m 0750 -o root -g roost /etc/roost
+mkdir -p /srv/docs
+cat > /etc/roost/roost.toml <<TOML
+[storage]
+data_dir = "/var/lib/roost"
+[[collections]]
+name = "docs"
+path = "/srv/docs"
+TOML
+chown root:roost /etc/roost/roost.toml
+chmod 0640 /etc/roost/roost.toml
+
+# Run the default runlevel inside the container without booting an init process.
+printf '\nrc_sys="docker"\nrc_cgroup_mode="none"\n' >> /etc/rc.conf
+openrc sysinit
+rc-service localmount start --nodeps
+syslogd -O /var/log/messages
+rc-update add roost default
+openrc default
+
+wait_healthy() {
+  for _ in $(seq 1 20); do
+    if [ "$(wget -q -T 1 -O - http://127.0.0.1:8484/healthz)" = ok ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  cat /var/log/messages >&2
+  return 1
+}
+
+wait_healthy
+rc-service roost status
+first_pid=$(pidof roost)
+[ "$(ps -o user,pid | awk -v pid="$first_pid" '$2 == pid { print $1 }')" = roost ]
+[ "$(stat -c '%a %U:%G' /var/lib/roost)" = '700 roost:roost' ]
+grep -q 'roost: .*msg=listening' /var/log/messages
+
+kill -KILL "$first_pid"
+wait_healthy
+second_pid=$(pidof roost)
+[ "$second_pid" != "$first_pid" ]
+rc-service roost stop
+[ -z "$(pidof roost)" ]
+rc-update del roost default
+EOF
+  ok "OpenRC starts at the default runlevel, recovers from a crash, and stops"
+fi
 
 echo "all package tests passed ($pass checks)"

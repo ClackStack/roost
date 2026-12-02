@@ -3,11 +3,13 @@ Description=Roost document server
 After=network.target remote-fs.target
 
 [Service]
+Type=exec
 ExecStart=/usr/local/bin/roost serve --config /etc/roost/roost.toml
 ExecReload=/bin/kill -HUP $MAINPID
 User=roost
 Group=roost
 Restart=on-failure
+RestartSec=5s
 StateDirectory=roost
 StateDirectoryMode=0700
 # ProtectSystem=strict makes everything else read-only, so if you set

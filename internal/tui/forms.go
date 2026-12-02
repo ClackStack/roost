@@ -297,20 +297,29 @@ func (m collectionEditor) View() string {
 	if m.picker != nil {
 		return m.picker.View()
 	}
-	var b strings.Builder
-	title := "Add Collection"
-	if m.editIndex >= 0 {
-		title = "Edit Collection"
+	body := m.styles.title.Render(m.heading()) + "\n\n" + m.fields(false)
+	if m.err != "" {
+		body += "\n\n" + m.styles.err.Render(m.err)
 	}
-	b.WriteString(m.styles.title.Render(title))
-	b.WriteString("\n\n")
+	body += "\n\n" + m.styles.help.Render("Tab/↑/↓ move  •  Ctrl+B browse folder  •  Ctrl+S / Enter save  •  Esc cancel")
+	return m.styles.panel.Width(max(44, m.width-4)).Render(body)
+}
 
+func (m collectionEditor) heading() string {
+	if m.editIndex >= 0 {
+		return "Edit collection"
+	}
+	return "Add collection"
+}
+
+func (m collectionEditor) fields(compact bool) string {
+	var b strings.Builder
+	gap := "\n\n"
+	if compact {
+		gap = "\n"
+	}
 	renderRow := func(idx int, label, content string) {
-		prefix := "  "
-		if m.focus == idx {
-			prefix = m.styles.cursor.Render("> ")
-		}
-		b.WriteString(fmt.Sprintf("%s%s\n   %s\n\n", prefix, m.styles.label.Render(label), content))
+		b.WriteString(wizardFocus(m.styles, m.focus == idx) + m.styles.label.Render(label) + "\n   " + content + gap)
 	}
 
 	renderRow(0, "Folder path (Ctrl+B to browse)", m.path.View())
@@ -321,7 +330,7 @@ func (m collectionEditor) View() string {
 	} else {
 		browseBtn = m.styles.accent.Render(browseBtn)
 	}
-	b.WriteString("  " + browseBtn + "\n\n")
+	b.WriteString(wizardFocus(m.styles, m.focus == 1) + browseBtn + gap)
 
 	renderRow(2, "Collection name (lowercase letters, digits, _ or -)", m.name.View())
 	renderRow(3, "Exclude patterns (comma-separated, optional)", m.exclude.View())
@@ -332,13 +341,8 @@ func (m collectionEditor) View() string {
 	} else {
 		saveBtn = m.styles.ok.Render(saveBtn)
 	}
-	b.WriteString("  " + saveBtn + "\n")
-
-	if m.err != "" {
-		b.WriteString("\n" + m.styles.err.Render(m.err))
-	}
-	b.WriteString("\n\n" + m.styles.help.Render("Tab/↑/↓ move  •  Ctrl+B browse folder  •  Ctrl+S / Enter save  •  Esc cancel"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	b.WriteString(wizardFocus(m.styles, m.focus == 4) + saveBtn)
+	return b.String()
 }
 
 type tokenDoneMsg struct {
@@ -632,39 +636,64 @@ func (m tokenCreator) ViewForm(showSnippets bool, cfg *config.Config, cfgPath st
 		b.WriteString(m.styles.help.Render("Press Enter or Esc to close"))
 		return b.String()
 	}
+	b.WriteString(m.fields(0))
+	if m.err != "" {
+		b.WriteString("\n\n" + m.styles.err.Render(m.err))
+	}
+	return b.String()
+}
 
+func (m tokenCreator) fields(collectionRows int) string {
+	var b strings.Builder
+	gap := "\n\n"
+	if collectionRows > 0 {
+		gap = "\n"
+	}
 	kind, focusedCol := m.roleForFocus()
 	prefix := func(match bool) string {
-		if match {
-			return m.styles.cursor.Render("> ")
-		}
-		return "  "
+		return wizardFocus(m.styles, match)
 	}
 
-	b.WriteString(prefix(kind == "name") + m.styles.label.Render("Token name: ") + m.name.View() + "\n\n")
+	b.WriteString(prefix(kind == "name") + m.styles.label.Render("Token name: ") + m.name.View() + gap)
 
 	checkAll := "[ ]"
 	if m.allCollections {
 		checkAll = "[x]"
 	}
-	b.WriteString(prefix(kind == "all") + fmt.Sprintf("%s All collections (*) — includes collections added later\n", checkAll))
+	b.WriteString(prefix(kind == "all") + checkAll + " All collections (including future ones)\n")
 
 	if !m.allCollections {
-		for i, c := range m.collections {
+		start, end := 0, len(m.collections)
+		if collectionRows > 0 {
+			cursor := focusedCol
+			if kind != "all" && kind != "name" && kind != "col" {
+				cursor = len(m.collections) - 1
+			}
+			start, end = wizardListWindow(len(m.collections), cursor, collectionRows)
+		}
+		for i := start; i < end; i++ {
+			c := m.collections[i]
 			box := "[ ]"
 			if m.selected[c] {
 				box = "[x]"
 			}
 			b.WriteString("  " + prefix(kind == "col" && focusedCol == i) + fmt.Sprintf("%s %s\n", box, c))
 		}
+		if end-start < len(m.collections) {
+			fmt.Fprintf(&b, "    Showing %d–%d of %d collections\n", start+1, end, len(m.collections))
+		}
 	}
-	b.WriteString("\n")
+	if collectionRows == 0 {
+		b.WriteString("\n")
+	}
 
 	b.WriteString(prefix(kind == "ttl") + m.styles.label.Render("Lifetime: ") + m.styles.accent.Render("< "+ttlPresets[m.ttlIdx].label+" >") + "\n")
 	if ttlPresets[m.ttlIdx].dur < 0 {
 		b.WriteString("  " + prefix(kind == "custom_ttl") + m.styles.label.Render("Duration: ") + m.customTTL.View() + "\n")
 	}
-	b.WriteString("\n")
+	if collectionRows == 0 {
+		b.WriteString("\n")
+	}
 
 	btn := "[ Create Token ]"
 	if kind == "submit" {
@@ -672,10 +701,6 @@ func (m tokenCreator) ViewForm(showSnippets bool, cfg *config.Config, cfgPath st
 	} else {
 		btn = m.styles.ok.Render(btn)
 	}
-	b.WriteString(prefix(kind == "submit") + btn + "\n")
-
-	if m.err != "" {
-		b.WriteString("\n" + m.styles.err.Render(m.err))
-	}
+	b.WriteString(prefix(kind == "submit") + btn)
 	return b.String()
 }

@@ -51,10 +51,6 @@ func Run(ctx context.Context, opts Options) error {
 	if !IsInteractive(opts.In, opts.Out) {
 		return errors.New("roost setup requires an interactive terminal (use `roost init` or CLI subcommands for scripting)")
 	}
-	if opts.ConfigPath == "" {
-		opts.ConfigPath = config.Find("")
-	}
-
 	m, err := newAppModel(ctx, opts)
 	if err != nil {
 		return err
@@ -112,29 +108,32 @@ func parseInitialTab(name string) dashTab {
 }
 
 func newAppModel(ctx context.Context, opts Options) (*appModel, error) {
-	cfgPath := opts.ConfigPath
-	if cfgPath == "" {
-		cfgPath = config.Find("")
-	}
+	cfgPath := config.Find(opts.ConfigPath)
 
 	st := defaultStyles(true)
 	width, height := 100, 32
 
-	_, statErr := os.Stat(cfgPath)
+	_, statErr := os.Lstat(cfgPath)
 	cfgExists := statErr == nil
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return nil, fmt.Errorf("stat %s: %w", cfgPath, statErr)
 	}
-	if !cfgExists && opts.RequireConfig && !opts.ForceWizard {
+	if !cfgExists && opts.RequireConfig {
 		return nil, fmt.Errorf("config file %s not found (run `roost setup` or `roost init` first)", cfgPath)
 	}
 
 	var loadedCfg *config.Config
+	var loadErr error
 	if cfgExists {
-		var err error
-		loadedCfg, err = config.Load(cfgPath)
-		if err != nil && !opts.ForceWizard {
-			return nil, fmt.Errorf("load %s: %w (fix the file or run `roost setup --wizard` to rebuild it)", cfgPath, err)
+		loadedCfg, loadErr = config.Load(cfgPath)
+		if loadErr != nil {
+			var pathErr *os.PathError
+			if errors.As(loadErr, &pathErr) {
+				return nil, loadErr
+			}
+			if !opts.ForceWizard {
+				return nil, fmt.Errorf("%w (fix the file or run `roost setup --wizard` to rebuild it)", loadErr)
+			}
 		}
 	}
 
@@ -151,6 +150,7 @@ func newAppModel(ctx context.Context, opts Options) (*appModel, error) {
 	if !cfgExists || opts.ForceWizard {
 		m.inWizard = true
 		m.wizard = newWizardModel(ctx, cfgPath, loadedCfg, cfgExists, opts.Index, st, width, height)
+		m.wizard.loadErr = loadErr
 		return m, nil
 	}
 

@@ -12,6 +12,8 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ClackStack/roost/internal/config"
 	"github.com/ClackStack/roost/internal/store"
@@ -44,16 +46,16 @@ type wizardModel struct {
 	ctx       context.Context
 	cfgPath   string
 	cfgExists bool
+	loadErr   error
 	indexFn   IndexFunc
 	styles    styles
 	width     int
 	height    int
 
-	step    wizardStep
-	cfg     config.Config
-	store   *store.Store
-	errMsg  string
-	infoMsg string
+	step   wizardStep
+	cfg    config.Config
+	store  *store.Store
+	errMsg string
 
 	// Step 1: Storage
 	dataDirInput  textinput.Model
@@ -73,27 +75,28 @@ type wizardModel struct {
 	srvPlaintext bool
 
 	// Step 4: Embeddings
-	embFocus        int // 0=enabled, 1=endpoint, 2=model, 3=api_key_env, 4=batch, 5=timeout, 6=allow_public, 7=next
-	embEnabled      bool
-	embEndpoint     textinput.Model
-	embModel        textinput.Model
-	embAPIKeyEnv    textinput.Model
-	embBatch        textinput.Model
-	embTimeout      textinput.Model
-	embAllowPublic  bool
+	embFocus       int
+	embEnabled     bool
+	embEndpoint    textinput.Model
+	embModel       textinput.Model
+	embAPIKeyEnv   textinput.Model
+	embBatch       textinput.Model
+	embTimeout     textinput.Model
+	embAllowPublic bool
 
 	// Step 5: Review
 	reviewTOML   string
-	reviewLines  []string
 	reviewScroll int
 
 	// Step 6: Finish
-	tokModal    *tokenCreator
-	lastSecret  string
-	lastRec     store.TokenRecord
-	indexing    bool
-	spin        spinner.Model
-	indexReport string
+	tokModal       *tokenCreator
+	lastSecret     string
+	lastRec        store.TokenRecord
+	indexing       bool
+	spin           spinner.Model
+	indexReport    string
+	showCommands   bool
+	commandsScroll int
 }
 
 func newWizardModel(ctx context.Context, cfgPath string, seed *config.Config, exists bool, indexFn IndexFunc, st styles, width, height int) wizardModel {
@@ -102,16 +105,23 @@ func newWizardModel(ctx context.Context, cfgPath string, seed *config.Config, ex
 		cfg = *seed.Clone()
 	}
 
-	iw := max(24, min(60, width-20))
+	iw := wizardWidth(width) - wizardFieldLabelWidth - 2
+	input := func(placeholder, value string, width int) textinput.Model {
+		ti := newTextInput(placeholder, value, width, st.isDark)
+		ti.Prompt = ""
+		return ti
+	}
 	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
 
-	srvPreset := 0
-	if cfg.Server.TLSCert != "" || cfg.Server.TLSKey != "" {
-		srvPreset = 2
-	} else if cfg.Server.Listen == "0.0.0.0:8484" && cfg.Server.AllowPlaintext {
+	srv := cfg.Server
+	srvPreset := 3
+	switch {
+	case srv.TLSCert == "" && srv.Listen == "127.0.0.1:8484" && !srv.AllowPlaintext:
+		srvPreset = 0
+	case srv.TLSCert == "" && srv.Listen == "0.0.0.0:8484" && srv.AllowPlaintext:
 		srvPreset = 1
-	} else if cfg.Server.Listen != "127.0.0.1:8484" || cfg.Server.AllowPlaintext {
-		srvPreset = 3
+	case srv.TLSCert != "" && srv.Listen == "0.0.0.0:8484" && !srv.AllowPlaintext:
+		srvPreset = 2
 	}
 
 	endpoint := cfg.Embeddings.Endpoint
@@ -128,25 +138,29 @@ func newWizardModel(ctx context.Context, cfgPath string, seed *config.Config, ex
 		cfgPath:        cfgPath,
 		cfgExists:      exists,
 		indexFn:        indexFn,
-		styles:         st,
+		styles:         st.forWizard(),
 		width:          width,
 		height:         height,
 		step:           wizWelcome,
 		cfg:            cfg,
-		dataDirInput:   newTextInput("./data", cfg.Storage.DataDir, iw, st.isDark),
+		dataDirInput:   input("./data", cfg.Storage.DataDir, iw),
 		srvPreset:      srvPreset,
-		srvListen:      newTextInput("127.0.0.1:8484", cfg.Server.Listen, iw, st.isDark),
-		srvCert:        newTextInput("/etc/roost/cert.pem", cfg.Server.TLSCert, iw, st.isDark),
-		srvKey:         newTextInput("/etc/roost/key.pem", cfg.Server.TLSKey, iw, st.isDark),
+		srvListen:      input("127.0.0.1:8484", cfg.Server.Listen, iw),
+		srvCert:        input("/etc/roost/cert.pem", cfg.Server.TLSCert, iw),
+		srvKey:         input("/etc/roost/key.pem", cfg.Server.TLSKey, iw),
 		srvPlaintext:   cfg.Server.AllowPlaintext,
 		embEnabled:     cfg.Embeddings.Enabled,
-		embEndpoint:    newTextInput("http://127.0.0.1:11434/v1/embeddings", endpoint, iw, st.isDark),
-		embModel:       newTextInput("nomic-embed-text", model, iw, st.isDark),
-		embAPIKeyEnv:   newTextInput("ROOST_EMBEDDINGS_KEY (optional env var name)", cfg.Embeddings.APIKeyEnv, iw, st.isDark),
-		embBatch:       newTextInput("32", strconv.Itoa(max(1, cfg.Embeddings.BatchSize)), 16, st.isDark),
-		embTimeout:     newTextInput("1m0s", cfg.Embeddings.Timeout.Duration.String(), 16, st.isDark),
+		embEndpoint:    input("http://127.0.0.1:11434/v1/embeddings", endpoint, iw),
+		embModel:       input("nomic-embed-text", model, iw),
+		embAPIKeyEnv:   input("ROOST_EMBEDDINGS_KEY", cfg.Embeddings.APIKeyEnv, iw),
+		embBatch:       input("32", strconv.Itoa(max(1, cfg.Embeddings.BatchSize)), 16),
+		embTimeout:     input("1m0s", cfg.Embeddings.Timeout.Duration.String(), 16),
 		embAllowPublic: cfg.Embeddings.AllowPublicEndpoint,
 		spin:           sp,
+	}
+	if seed != nil {
+		m.srvFocus = len(m.serverRows()) - 1
+		m.embFocus = len(m.embRows()) - 1
 	}
 	return m
 }
@@ -154,8 +168,9 @@ func newWizardModel(ctx context.Context, cfgPath string, seed *config.Config, ex
 func (m *wizardModel) setSize(width, height int, st styles) {
 	m.width = width
 	m.height = height
-	m.styles = st
-	iw := max(24, min(60, width-20))
+	m.styles = st.forWizard()
+	contentWidth := wizardWidth(width)
+	iw := contentWidth - wizardFieldLabelWidth - 2
 	for _, ti := range []*textinput.Model{
 		&m.dataDirInput, &m.srvListen, &m.srvCert, &m.srvKey,
 		&m.embEndpoint, &m.embModel, &m.embAPIKeyEnv,
@@ -167,13 +182,13 @@ func (m *wizardModel) setSize(width, height int, st styles) {
 		ti.SetStyles(textinput.DefaultStyles(st.isDark))
 	}
 	if m.storagePicker != nil {
-		m.storagePicker.setSize(width, height, st)
+		m.storagePicker.setSize(contentWidth, height, m.styles)
 	}
 	if m.colEd != nil {
-		m.colEd.setSize(width, height, st)
+		m.colEd.setSize(contentWidth, height, m.styles)
 	}
 	if m.tokModal != nil {
-		m.tokModal.setSize(width, st)
+		m.tokModal.setSize(contentWidth, m.styles)
 	}
 }
 
@@ -306,13 +321,21 @@ func (m *wizardModel) applyStorageFocus() tea.Cmd {
 
 func (m wizardModel) openStoragePicker() wizardModel {
 	m.dataDirInput.Blur()
-	p := newFolderPicker("Choose Index Storage Directory (data_dir)", m.dataDirInput.Value(), true, m.styles, m.width, m.height)
+	p := newFolderPicker("Choose the data directory", m.dataDirInput.Value(), true, m.styles, wizardWidth(m.width), m.height)
 	m.storagePicker = &p
 	return m
 }
 
+func (m wizardModel) storagePath() string {
+	raw := m.dataDirInput.Value()
+	if raw == m.cfg.Storage.DataDir {
+		return raw
+	}
+	return expandHome(strings.TrimSpace(raw))
+}
+
 func (m wizardModel) commitStorage() (wizardModel, tea.Cmd) {
-	raw := expandHome(strings.TrimSpace(m.dataDirInput.Value()))
+	raw := m.storagePath()
 	if raw == "" {
 		m.errMsg = "storage.data_dir cannot be empty"
 		return m, nil
@@ -376,13 +399,13 @@ func (m wizardModel) updateCollections(msg tea.Msg) (wizardModel, tea.Cmd) {
 			m.colCursor++
 		}
 	case "a":
-		ed := newCollectionEditor(-1, config.Collection{}, m.cfg.Storage.DataDir, m.cfg.Collections, m.styles, m.width, m.height)
+		ed := newCollectionEditor(-1, config.Collection{}, m.cfg.Storage.DataDir, m.cfg.Collections, m.styles, wizardWidth(m.width), m.height)
 		m.colEd = &ed
 		m.errMsg = ""
 		return m, ed.applyFocus()
 	case "e":
 		if len(m.cfg.Collections) > 0 && m.colCursor < len(m.cfg.Collections) {
-			ed := newCollectionEditor(m.colCursor, m.cfg.Collections[m.colCursor], m.cfg.Storage.DataDir, m.cfg.Collections, m.styles, m.width, m.height)
+			ed := newCollectionEditor(m.colCursor, m.cfg.Collections[m.colCursor], m.cfg.Storage.DataDir, m.cfg.Collections, m.styles, wizardWidth(m.width), m.height)
 			m.colEd = &ed
 			m.errMsg = ""
 			return m, ed.applyFocus()
@@ -397,7 +420,7 @@ func (m wizardModel) updateCollections(msg tea.Msg) (wizardModel, tea.Cmd) {
 		}
 	case "enter", "n":
 		if len(m.cfg.Collections) == 0 {
-			ed := newCollectionEditor(-1, config.Collection{}, m.cfg.Storage.DataDir, m.cfg.Collections, m.styles, m.width, m.height)
+			ed := newCollectionEditor(-1, config.Collection{}, m.cfg.Storage.DataDir, m.cfg.Collections, m.styles, wizardWidth(m.width), m.height)
 			m.colEd = &ed
 			return m, ed.applyFocus()
 		}
@@ -407,7 +430,6 @@ func (m wizardModel) updateCollections(msg tea.Msg) (wizardModel, tea.Cmd) {
 		}
 		m.errMsg = ""
 		m.step = wizServer
-		m.srvFocus = 0
 		return m, m.applyServerFocus()
 	}
 	return m, nil
@@ -568,7 +590,6 @@ func (m wizardModel) commitServer() (wizardModel, tea.Cmd) {
 	m.srvCert.Blur()
 	m.srvKey.Blur()
 	m.step = wizEmbeddings
-	m.embFocus = 0
 	return m, m.applyEmbFocus()
 }
 
@@ -695,11 +716,6 @@ func (m wizardModel) commitEmbeddings() (wizardModel, tea.Cmd) {
 		emb.BatchSize = batch
 		emb.Timeout = config.Duration{Duration: timeout}
 		emb.AllowPublicEndpoint = m.embAllowPublic
-	} else {
-		emb.Endpoint = ""
-		emb.Model = ""
-		emb.APIKeyEnv = ""
-		emb.AllowPublicEndpoint = false
 	}
 
 	cand := m.cfg.Clone()
@@ -712,7 +728,6 @@ func (m wizardModel) commitEmbeddings() (wizardModel, tea.Cmd) {
 	m.cfg.Embeddings = emb
 	m.errMsg = ""
 	m.reviewTOML = string(rendered)
-	m.reviewLines = strings.Split(strings.TrimRight(m.reviewTOML, "\n"), "\n")
 	m.reviewScroll = 0
 	m.step = wizReview
 	return m, nil
@@ -723,24 +738,13 @@ func (m wizardModel) updateReview(msg tea.Msg) (wizardModel, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	maxScroll := max(0, len(m.reviewLines)-max(6, m.height-14))
 	switch key.String() {
 	case "esc", "b":
 		m.step = wizEmbeddings
 		m.errMsg = ""
 		return m, m.applyEmbFocus()
-	case "up", "k":
-		if m.reviewScroll > 0 {
-			m.reviewScroll--
-		}
-	case "down", "j":
-		if m.reviewScroll < maxScroll {
-			m.reviewScroll++
-		}
-	case "pgup":
-		m.reviewScroll = max(0, m.reviewScroll-max(1, m.height-14))
-	case "pgdown":
-		m.reviewScroll = min(maxScroll, m.reviewScroll+max(1, m.height-14))
+	case "up", "down", "k", "j", "pgup", "pgdown":
+		m.reviewScroll = m.reviewPreview().scroll(m.reviewScroll, key.String())
 	case "enter", "s":
 		if err := config.CheckDataDirOverlap(m.cfg.Storage.DataDir, m.cfg.Collections); err != nil {
 			m.errMsg = err.Error()
@@ -768,7 +772,6 @@ func (m wizardModel) updateReview(msg tea.Msg) (wizardModel, tea.Cmd) {
 		m.store = st
 		m.cfgExists = true
 		m.errMsg = ""
-		m.infoMsg = fmt.Sprintf("Saved %s (mode 0600) and initialized %s", m.cfgPath, filepath.Join(loaded.Storage.DataDir, "roost.db"))
 		m.step = wizFinish
 		return m, func() tea.Msg { return wizardSavedConfigMsg{cfg: loaded, st: st} }
 	}
@@ -797,13 +800,27 @@ func (m wizardModel) updateFinish(msg tea.Msg) (wizardModel, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
+	if m.showCommands {
+		switch key.String() {
+		case "esc", "c":
+			m.showCommands = false
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		case "up", "down", "k", "j", "pgup", "pgdown":
+			m.commandsScroll = m.commandsPreview().scroll(m.commandsScroll, key.String())
+		}
+		return m, nil
+	}
 	switch key.String() {
+	case "c":
+		m.showCommands = true
+		m.commandsScroll = 0
 	case "t":
 		if m.store == nil {
 			m.errMsg = "store is not open"
 			return m, nil
 		}
-		tm := newTokenCreator("default", m.cfg.CollectionNames(), m.styles, m.width)
+		tm := newTokenCreator("default", m.cfg.CollectionNames(), m.styles, wizardWidth(m.width))
 		m.tokModal = &tm
 		return m, tm.applyFocus()
 	case "i":
@@ -832,313 +849,318 @@ func (m wizardModel) updateFinish(msg tea.Msg) (wizardModel, tea.Cmd) {
 }
 
 func (m wizardModel) View() string {
-	stepTitles := []string{
-		"1. Welcome",
-		"2. Storage",
-		"3. Collections",
-		"4. Server",
-		"5. Embeddings",
-		"6. Save Config",
-		"7. Finish & Token",
-	}
-
-	var hdr strings.Builder
-	hdr.WriteString(m.styles.title.Render("Roost Setup Wizard"))
-	hdr.WriteString("  " + m.styles.muted.Render(m.cfgPath))
-	hdr.WriteString("\n")
-	var crumbs []string
-	for i, t := range stepTitles {
-		if wizardStep(i) == m.step {
-			crumbs = append(crumbs, m.styles.tabActive.Render(t))
-		} else {
-			crumbs = append(crumbs, m.styles.muted.Render(t))
-		}
-	}
-	hdr.WriteString(strings.Join(crumbs, " "))
-	hdr.WriteString("\n" + m.styles.headerRule.Render(strings.Repeat("─", max(20, min(96, m.width-2)))) + "\n")
-
-	var body string
 	switch m.step {
 	case wizWelcome:
-		body = m.viewWelcome()
+		return m.viewWelcome()
 	case wizStorage:
-		body = m.viewStorage()
+		return m.viewStorage()
 	case wizCollections:
-		body = m.viewCollections()
+		return m.viewCollections()
 	case wizServer:
-		body = m.viewServer()
+		return m.viewServer()
 	case wizEmbeddings:
-		body = m.viewEmbeddings()
+		return m.viewEmbeddings()
 	case wizReview:
-		body = m.viewReview()
+		return m.viewReview()
 	case wizFinish:
-		body = m.viewFinish()
+		return m.viewFinish()
 	}
+	return ""
+}
 
-	if m.errMsg != "" {
-		body += "\n" + m.styles.err.Render("Error: "+m.errMsg)
+const wizardFieldLabelWidth = 18
+
+func wizardWidth(width int) int {
+	return min(88, width-2)
+}
+
+func (m wizardModel) screen(title, body, errMsg string, actions ...string) string {
+	width := wizardWidth(m.width)
+	brand := m.styles.title.Render("Roost Setup Wizard")
+	step := m.styles.badge.Render(fmt.Sprintf("Step %d of %d", m.step+1, wizFinish+1))
+	header := brand + strings.Repeat(" ", width-lipgloss.Width(brand)-lipgloss.Width(step)) + step
+	if errMsg != "" {
+		body += "\n\n" + m.styles.err.Render("Error: "+errMsg)
 	}
-	return hdr.String() + body
+	gap := "\n\n"
+	if m.height <= 20 {
+		gap = "\n"
+	}
+	view := header + "\n" + m.styles.headerRule.Render(strings.Repeat("─", width)) + gap +
+		m.styles.label.Render(title) + "\n" + ansi.Wrap(body, width, "") + "\n\n" +
+		m.styles.wizardKeys(width, actions...)
+	return lipgloss.NewStyle().PaddingLeft(2).Render(view)
+}
+
+func (m wizardModel) field(focused bool, label string, input textinput.Model) string {
+	return wizardFocus(m.styles, focused) + m.styles.label.Render(label) +
+		strings.Repeat(" ", wizardFieldLabelWidth-ansi.StringWidth(label)) + input.View()
+}
+
+func (m wizardModel) action(focused bool, label string) string {
+	button := "[ " + label + " ]"
+	if focused {
+		button = m.styles.selected.Render(button)
+	}
+	return wizardFocus(m.styles, focused) + button
 }
 
 func (m wizardModel) viewWelcome() string {
 	var b strings.Builder
-	b.WriteString(m.styles.label.Render("Guided setup for Roost"))
-	b.WriteString("\n\n")
-	b.WriteString("Roost indexes local documents (PDF, Word, Excel, PowerPoint, text) and\n")
-	b.WriteString("serves them to AI tools over MCP and REST with strict security defaults:\n\n")
-	b.WriteString("  • Zero outbound network calls unless you explicitly enable embeddings\n")
-	b.WriteString("  • Sandboxed document extraction in memory-capped child processes\n")
-	b.WriteString("  • 256-bit random API tokens (SHA-256 hashed in SQLite) per collection\n")
-	b.WriteString("  • Fail-closed access audit log\n\n")
-	b.WriteString(m.styles.label.Render("Config destination: ") + m.styles.accent.Render(m.cfgPath) + "\n")
-	if m.cfgExists {
-		b.WriteString(m.styles.warn.Render("Note: this file already exists; you can review changes before saving.") + "\n")
+	b.WriteString("Choose the folders Roost will index and how your AI tools will connect. Roost makes no outbound calls by default.\n\n")
+	b.WriteString(m.styles.label.Render("Config file") + "\n" + m.cfgPath)
+	switch {
+	case m.loadErr != nil:
+		b.WriteString("\n\n" + m.styles.warn.Render("Could not load existing settings.") + "\n" + m.loadErr.Error())
+		b.WriteString("\nThe wizard starts with defaults. Your file is unchanged until you save.")
+	case m.cfgExists:
+		b.WriteString("\n\nLoaded existing settings. Your file is unchanged until you save.")
 	}
-	b.WriteString("\n" + m.styles.help.Render("Enter begin setup  •  q/Esc quit"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	return m.screen("Welcome", b.String(), "", "Enter Begin setup", "Esc Quit")
 }
 
 func (m wizardModel) viewStorage() string {
 	if m.storagePicker != nil {
-		return m.storagePicker.View()
+		return m.viewFolderPicker(m.storagePicker)
 	}
 	var b strings.Builder
-	b.WriteString(m.styles.label.Render("Step 2: Where should Roost store its search index & token DB?"))
-	b.WriteString("\n")
-	b.WriteString(m.styles.muted.Render("Hold document text in plaintext (created with mode 0700). Avoid placing inside a collection."))
-	b.WriteString("\n\n")
-
-	prefix := func(idx int) string {
-		if m.storageFocus == idx {
-			return m.styles.cursor.Render("> ")
-		}
-		return "  "
-	}
-
-	b.WriteString(prefix(0) + m.styles.label.Render("Storage path (data_dir): ") + m.dataDirInput.View() + "\n")
-	if raw := strings.TrimSpace(m.dataDirInput.Value()); raw != "" {
-		dbPath := filepath.Join(expandHome(raw), "roost.db")
-		if _, err := os.Stat(dbPath); err == nil {
-			b.WriteString("    " + m.styles.ok.Render("Existing database found: "+dbPath) + "\n")
-		} else {
-			b.WriteString("    " + m.styles.muted.Render("Will create "+dbPath+" (mode 0600) on finish") + "\n")
+	b.WriteString("Choose where Roost keeps its index, tokens, and audit log.\n\n")
+	b.WriteString(m.field(m.storageFocus == 0, "Data directory", m.dataDirInput) + "\n")
+	if raw := m.storagePath(); raw != "" {
+		dbPath := filepath.Join(raw, "roost.db")
+		_, err := os.Stat(dbPath)
+		switch {
+		case err == nil:
+			b.WriteString("  " + m.styles.ok.Render("Existing database found: roost.db") + "\n")
+		case os.IsNotExist(err):
+			b.WriteString("  Will create roost.db when you save.\n")
+		default:
+			b.WriteString("  " + m.styles.warn.Render("Cannot check database: "+err.Error()) + "\n")
 		}
 	}
-	b.WriteString("\n")
+	b.WriteString("\n" + m.action(m.storageFocus == 1, "Browse folders") + "\n")
+	b.WriteString(m.action(m.storageFocus == 2, "Continue") + "\n\n")
+	b.WriteString(m.styles.warn.Render("The index stores document text in plaintext.") + "\n")
+	b.WriteString("Keep this directory outside your document folders.")
 
-	browseBtn := "[ Browse folders... (Ctrl+B) ]"
+	enter := "Enter Continue"
 	if m.storageFocus == 1 {
-		browseBtn = m.styles.selected.Render(browseBtn)
-	} else {
-		browseBtn = m.styles.accent.Render(browseBtn)
+		enter = "Enter Browse"
 	}
-	b.WriteString(prefix(1) + browseBtn + "\n\n")
-
-	nextBtn := "[ Next: Collections -> ]"
-	if m.storageFocus == 2 {
-		nextBtn = m.styles.selected.Render(nextBtn)
-	} else {
-		nextBtn = m.styles.ok.Render(nextBtn)
-	}
-	b.WriteString(prefix(2) + nextBtn + "\n\n")
-	b.WriteString(m.styles.help.Render("Tab/↑/↓ move  •  Ctrl+B browse folders  •  Enter confirm/next  •  Esc back"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	return m.screen("Storage", b.String(), m.errMsg, enter, "Ctrl+B Browse folders", "Tab/↑/↓ Move", "Esc Back")
 }
 
 func (m wizardModel) viewCollections() string {
-	if m.colEd != nil {
-		return m.colEd.View()
+	if ed := m.colEd; ed != nil {
+		if ed.picker != nil {
+			return m.viewFolderPicker(ed.picker)
+		}
+		return m.screen(ed.heading(), ed.fields(true), ed.err, "Ctrl+S Save collection", "Ctrl+B Browse folders", "Tab/↑/↓ Move", "Esc Cancel")
+	}
+	body := "Add folders to index. Tokens grant access by collection.\n\n"
+	total := len(m.cfg.Collections)
+	if total == 0 {
+		return m.screen("Collections", body+"No collections yet. Add your first document folder.", m.errMsg,
+			"Enter/a Add folder", "Esc Back")
 	}
 	var b strings.Builder
-	b.WriteString(m.styles.label.Render("Step 3: Add Document Collections"))
-	b.WriteString("\n")
-	b.WriteString(m.styles.muted.Render("Each collection maps a folder path to a name used for token access control."))
-	b.WriteString("\n\n")
-
-	if len(m.cfg.Collections) == 0 {
-		b.WriteString(m.styles.warn.Render("No collections added yet. Press 'a' (or Enter) to pick your first folder.") + "\n")
-	} else {
-		for i, c := range m.cfg.Collections {
-			line := fmt.Sprintf("%-18s  %s", c.Name, c.Path)
-			if len(c.Exclude) > 0 {
-				line += fmt.Sprintf("  (exclude: %s)", joinExcludes(c.Exclude))
-			}
-			line = truncateText(line, max(36, m.width-10))
-			if i == m.colCursor {
-				b.WriteString(m.styles.selected.Render("> "+line) + "\n")
-			} else {
-				b.WriteString("  " + line + "\n")
-			}
+	b.WriteString(body)
+	start, end := wizardListWindow(total, m.colCursor, m.height-11)
+	for i := start; i < end; i++ {
+		c := m.cfg.Collections[i]
+		line := fmt.Sprintf("%-18s  %s", c.Name, c.Path)
+		if len(c.Exclude) > 0 {
+			line += fmt.Sprintf("  (exclude: %s)", joinExcludes(c.Exclude))
 		}
+		line = ansi.Truncate(line, wizardWidth(m.width)-2, "…")
+		if i == m.colCursor {
+			line = m.styles.selected.Render(line)
+		}
+		b.WriteString(wizardFocus(m.styles, i == m.colCursor) + line + "\n")
 	}
+	if end-start < total {
+		fmt.Fprintf(&b, "Showing %d–%d of %d collections", start+1, end, total)
+	}
+	return m.screen("Collections", strings.TrimRight(b.String(), "\n"), m.errMsg,
+		"Enter Continue", "a Add", "e Edit", "d Remove", "↑/↓ Move", "Esc Back")
+}
 
-	b.WriteString("\n" + m.styles.help.Render("a add folder  •  e edit  •  d delete  •  n / Enter continue  •  Esc back"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+func wizardListWindow(total, cursor, rows int) (start, end int) {
+	rows = max(1, rows)
+	start = min(max(0, cursor-rows+1), max(0, total-rows))
+	return start, min(total, start+rows)
+}
+
+func (m wizardModel) viewFolderPicker(picker *folderPickerModel) string {
+	body, actions := picker.contents()
+	return m.screen(picker.title, body, "", actions...)
 }
 
 func (m wizardModel) viewServer() string {
 	var b strings.Builder
-	b.WriteString(m.styles.label.Render("Step 4: HTTP / MCP Server Listener ([server])"))
-	b.WriteString("\n")
-	b.WriteString(m.styles.muted.Render("Roost refuses cleartext on non-loopback interfaces unless TLS or allow_plaintext is chosen."))
-	b.WriteString("\n\n")
-
-	rows := m.serverRows()
-	cur := rows[m.srvFocus]
-	pLabels := []struct {
-		id    int
-		title string
-	}{
-		{0, "Loopback only (127.0.0.1:8484) — safest for local clients"},
-		{1, "LAN / Reverse proxy (0.0.0.0:8484, allow_plaintext = true)"},
-		{2, "LAN / Direct HTTPS TLS (provide cert & key files)"},
-		{3, "Custom listen address & TLS options"},
+	b.WriteString("Choose how HTTP clients connect to Roost.\n\n")
+	cur := m.serverRows()[m.srvFocus]
+	presets := [...]string{
+		"This machine only (127.0.0.1:8484)",
+		"Behind a reverse proxy (HTTP to Roost)",
+		"Direct HTTPS (0.0.0.0:8484, certificate and key)",
+		"Custom address and TLS settings",
 	}
-
-	prefix := func(match bool) string {
-		if match {
-			return m.styles.cursor.Render("> ")
-		}
-		return "  "
-	}
-
-	for _, p := range pLabels {
+	for i, preset := range presets {
 		mark := "( )"
-		if m.srvPreset == p.id {
+		if m.srvPreset == i {
 			mark = "(*)"
 		}
-		key := fmt.Sprintf("preset:%d", p.id)
-		b.WriteString(prefix(cur == key) + mark + " " + p.title + "\n")
+		b.WriteString(wizardFocus(m.styles, cur == fmt.Sprintf("preset:%d", i)) + mark + " " + preset + "\n")
 	}
 	b.WriteString("\n")
 
-	if m.srvPreset != 0 {
-		b.WriteString(prefix(cur == "listen") + m.styles.label.Render("listen:         ") + m.srvListen.View() + "\n")
+	if m.srvPreset == 1 || m.srvPreset == 3 {
+		b.WriteString(m.field(cur == "listen", "Listen address", m.srvListen) + "\n")
 	}
 	if m.srvPreset == 3 {
-		box := "[ ]"
-		if m.srvPlaintext {
-			box = "[x]"
-		}
-		b.WriteString(prefix(cur == "plaintext") + box + " allow_plaintext (use only behind TLS proxy)\n")
+		b.WriteString(m.toggle(cur == "plaintext", m.srvPlaintext, "Allow plaintext on the network") + "\n")
 	}
 	if m.srvPreset == 2 || m.srvPreset == 3 {
-		b.WriteString(prefix(cur == "cert") + m.styles.label.Render("tls_cert:       ") + m.srvCert.View() + "\n")
-		b.WriteString(prefix(cur == "key") + m.styles.label.Render("tls_key:        ") + m.srvKey.View() + "\n")
+		b.WriteString(m.field(cur == "cert", "Certificate file", m.srvCert) + "\n")
+		b.WriteString(m.field(cur == "key", "Private key file", m.srvKey) + "\n")
 	}
-	b.WriteString("\n")
+	b.WriteString(m.action(cur == "next", "Continue") + "\n\n")
+	b.WriteString("Use plaintext on the network only behind a TLS proxy.")
 
-	nextBtn := "[ Next: Embeddings -> ]"
-	if cur == "next" {
-		nextBtn = m.styles.selected.Render(nextBtn)
-	} else {
-		nextBtn = m.styles.ok.Render(nextBtn)
+	actions := []string{"Enter Next field"}
+	switch {
+	case cur == "preset:0":
+		actions = []string{"Enter Continue", "Space Select"}
+	case strings.HasPrefix(cur, "preset:"):
+		actions = []string{"Enter/Space Select"}
+	case cur == "plaintext":
+		actions = []string{"Enter/Space Toggle"}
+	case cur == "next":
+		actions = []string{"Enter Continue"}
 	}
-	b.WriteString(prefix(cur == "next") + nextBtn + "\n\n")
-	b.WriteString(m.styles.help.Render("Tab/↑/↓ move  •  Space toggle/select  •  Enter next  •  Esc back"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	return m.screen("Server", b.String(), m.errMsg, append(actions, "Tab/↑/↓ Move", "Esc Back")...)
+}
+
+func (m wizardModel) toggle(focused, on bool, label string) string {
+	box := "[ ]"
+	if on {
+		box = "[x]"
+	}
+	return wizardFocus(m.styles, focused) + box + " " + label
 }
 
 func (m wizardModel) viewEmbeddings() string {
 	var b strings.Builder
-	b.WriteString(m.styles.label.Render("Step 5: Optional Semantic Embeddings ([embeddings])"))
-	b.WriteString("\n")
-	b.WriteString(m.styles.warn.Render("Security note: Embeddings is the ONLY feature in Roost that makes outbound calls (sending chunks to your endpoint)."))
-	b.WriteString("\n\n")
+	b.WriteString("Add semantic search. Leave off for keyword search only.\n")
+	b.WriteString(m.styles.warn.Render("When enabled, Roost sends document text to the endpoint.") + "\n\n")
 
-	rows := m.embRows()
-	cur := rows[m.embFocus]
-	prefix := func(match bool) string {
-		if match {
-			return m.styles.cursor.Render("> ")
-		}
-		return "  "
-	}
-
-	box := "[ ]"
+	cur := m.embRows()[m.embFocus]
+	b.WriteString(m.toggle(cur == "enabled", m.embEnabled, "Enable embeddings") + "\n")
 	if m.embEnabled {
-		box = "[x]"
+		b.WriteString(m.field(cur == "endpoint", "Endpoint", m.embEndpoint) + "\n")
+		b.WriteString(m.field(cur == "model", "Model", m.embModel) + "\n")
+		b.WriteString(m.field(cur == "api_key_env", "API key env var", m.embAPIKeyEnv) + "\n")
+		b.WriteString(m.field(cur == "batch", "Batch size", m.embBatch) + "\n")
+		b.WriteString(m.field(cur == "timeout", "Timeout", m.embTimeout) + "\n")
+		b.WriteString(m.toggle(cur == "allow_public", m.embAllowPublic, "Allow a public endpoint") + "\n")
 	}
-	b.WriteString(prefix(cur == "enabled") + box + " Enable outbound vector embeddings (leave unchecked for offline BM25 only)\n\n")
+	b.WriteString(m.action(cur == "next", "Review settings"))
 
-	if m.embEnabled {
-		b.WriteString(prefix(cur == "endpoint") + m.styles.label.Render("endpoint:              ") + m.embEndpoint.View() + "\n")
-		b.WriteString(prefix(cur == "model") + m.styles.label.Render("model:                 ") + m.embModel.View() + "\n")
-		b.WriteString(prefix(cur == "api_key_env") + m.styles.label.Render("api_key_env:           ") + m.embAPIKeyEnv.View() + "\n")
-		b.WriteString(prefix(cur == "batch") + m.styles.label.Render("batch_size:            ") + m.embBatch.View() + "\n")
-		b.WriteString(prefix(cur == "timeout") + m.styles.label.Render("timeout:               ") + m.embTimeout.View() + "\n")
-		pubBox := "[ ]"
-		if m.embAllowPublic {
-			pubBox = "[x]"
-		}
-		b.WriteString(prefix(cur == "allow_public") + pubBox + " allow_public_endpoint (private/loopback IPs only by default)\n\n")
+	enter := "Enter Next field"
+	switch cur {
+	case "next":
+		enter = "Enter Review settings"
+	case "enabled", "allow_public":
+		enter = "Enter/Space Toggle"
 	}
+	return m.screen("Embeddings (optional)", b.String(), m.errMsg, enter, "Tab/↑/↓ Move", "Esc Back")
+}
 
-	nextBtn := "[ Next: Review & Save -> ]"
-	if cur == "next" {
-		nextBtn = m.styles.selected.Render(nextBtn)
-	} else {
-		nextBtn = m.styles.ok.Render(nextBtn)
+func (m wizardModel) reviewPreview() wizardPreview {
+	intro := m.styles.label.Render("Config file") + "\n" + m.cfgPath
+	if m.cfgExists {
+		intro += "\n" + m.styles.warn.Render("Saving replaces the existing config file.")
 	}
-	b.WriteString(prefix(cur == "next") + nextBtn + "\n\n")
-	b.WriteString(m.styles.help.Render("Tab/↑/↓ move  •  Space toggle  •  Enter next  •  Esc back"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	return m.preview("Review settings", intro, m.reviewTOML, m.errMsg, "Enter/s Save config", "↑/↓/PgUp/PgDn Scroll", "Esc Back")
 }
 
 func (m wizardModel) viewReview() string {
-	var b strings.Builder
-	b.WriteString(m.styles.label.Render("Step 6: Review Generated Configuration -> " + m.cfgPath))
-	b.WriteString("\n")
-	if m.cfgExists {
-		b.WriteString(m.styles.warn.Render("Warning: " + m.cfgPath + " already exists and will be replaced atomically (mode 0600)."))
-		b.WriteString("\n")
-	}
-	b.WriteString("\n")
+	return m.reviewPreview().view(m, m.reviewScroll)
+}
 
-	rows := max(6, m.height-14)
-	end := min(len(m.reviewLines), m.reviewScroll+rows)
-	snippet := strings.Join(m.reviewLines[m.reviewScroll:end], "\n")
-	b.WriteString(m.styles.codeBox.Width(max(40, m.width-10)).Render(snippet))
-	b.WriteString("\n")
-	if len(m.reviewLines) > rows {
-		b.WriteString(m.styles.muted.Render(fmt.Sprintf("Lines %d–%d of %d", m.reviewScroll+1, end, len(m.reviewLines))) + "\n")
+func (m wizardModel) commandsPreview() wizardPreview {
+	return m.preview("Client commands", "Long lines wrap for display.", clientSnippets(&m.cfg, m.cfgPath, m.lastSecret), "",
+		"Esc Back to finish", "↑/↓/PgUp/PgDn Scroll", "q Quit")
+}
+
+type wizardPreview struct {
+	title, intro, errMsg string
+	actions, lines       []string
+	rows                 int
+}
+
+func (m wizardModel) preview(title, intro, code, errMsg string, actions ...string) wizardPreview {
+	width := wizardWidth(m.width) - m.styles.codeBox.GetHorizontalPadding()
+	lines := strings.Split(ansi.Hardwrap(strings.TrimRight(code, "\n"), width, true), "\n")
+	chrome := m.screen(title, intro+"\n\nRows", errMsg, actions...)
+	return wizardPreview{title, intro, errMsg, actions, lines, max(1, m.height-lipgloss.Height(chrome)-1)}
+}
+
+func (p wizardPreview) maxScroll() int { return max(0, len(p.lines)-p.rows) }
+
+func (p wizardPreview) scroll(offset int, key string) int {
+	offset = min(offset, p.maxScroll())
+	switch key {
+	case "up", "k":
+		offset--
+	case "down", "j":
+		offset++
+	case "pgup":
+		offset -= p.rows
+	case "pgdown":
+		offset += p.rows
 	}
-	b.WriteString("\n" + m.styles.ok.Render("Press Enter or 's' to save "+m.cfgPath+" and initialize roost.db"))
-	b.WriteString("\n" + m.styles.help.Render("↑/↓/PgUp/PgDn scroll  •  Enter/s save config  •  Esc/b back"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	return min(max(0, offset), p.maxScroll())
+}
+
+func (p wizardPreview) view(m wizardModel, offset int) string {
+	start := min(offset, p.maxScroll())
+	end := min(len(p.lines), start+p.rows)
+	code := m.styles.codeBox.Render(strings.Join(p.lines[start:end], "\n"))
+	rows := fmt.Sprintf("Rows %d–%d of %d", start+1, end, len(p.lines))
+	return m.screen(p.title, p.intro+"\n\n"+code+"\n"+rows, p.errMsg, p.actions...)
 }
 
 func (m wizardModel) viewFinish() string {
-	if m.tokModal != nil {
-		return m.styles.panel.Width(max(44, m.width-4)).Render(
-			m.styles.title.Render("Create First API Token") + "\n\n" +
-				m.tokModal.ViewForm(false, nil, "") + "\n\n" +
-				m.styles.help.Render("Tab/↑/↓ move  •  Space toggle  •  Enter submit  •  Esc cancel"),
-		)
+	if m.showCommands {
+		return m.commandsPreview().view(m, m.commandsScroll)
+	}
+	if tm := m.tokModal; tm != nil {
+		rows := max(1, (m.height-16)/2)
+		return m.screen("Create an API token", tm.fields(rows), tm.err,
+			"Enter Select", "Tab/↑/↓ Move", "Space Toggle", "←/→ Lifetime", "Esc Cancel")
 	}
 
 	var b strings.Builder
-	b.WriteString(m.styles.ok.Render(m.infoMsg) + "\n\n")
+	b.WriteString("Config saved. The search index is ready for documents.\n\n")
 
 	if m.lastSecret != "" {
-		b.WriteString(m.styles.warn.Render(fmt.Sprintf("First token %q (ID %s) — copy now, shown ONCE:", m.lastRec.Name, m.lastRec.ID)))
-		b.WriteString("\n")
-		b.WriteString(m.styles.secretBox.Render(m.lastSecret))
-		b.WriteString("\n\n")
+		b.WriteString(fmt.Sprintf("Token %q created (ID %s).\n", m.lastRec.Name, m.lastRec.ID))
+		b.WriteString(m.styles.warn.Render("Copy this token now. Roost can't show it again.") + "\n")
+		b.WriteString(m.styles.secretBox.Render(m.lastSecret) + "\n\n")
 	} else {
-		b.WriteString(m.styles.muted.Render("No API token created yet. Press 't' to issue your first token now.") + "\n\n")
+		b.WriteString("Create an API token to connect your AI tools.\n\n")
 	}
 
+	actions := []string{"t Create token", "i Index documents", "e Test search", "c Client commands", "d Open configurator", "q Quit"}
 	if m.indexing {
-		b.WriteString(m.spin.View() + " Indexing configured collections...\n\n")
+		b.WriteString(m.spin.View() + " Indexing documents…")
+		actions = []string{"t Create token", "c Client commands", "q Quit"}
 	} else if m.indexReport != "" {
-		b.WriteString(m.styles.ok.Render(m.indexReport) + "\n\n")
+		b.WriteString(m.styles.ok.Render(m.indexReport))
+	} else {
+		b.WriteString("Index your folders, then run a test search.")
 	}
-
-	b.WriteString(m.styles.label.Render("Next commands & AI client setup:") + "\n")
-	b.WriteString(m.styles.codeBox.Width(max(40, m.width-10)).Render(clientSnippets(&m.cfg, m.cfgPath, m.lastSecret)))
-	b.WriteString("\n\n")
-	b.WriteString(m.styles.help.Render("t create token  •  i index documents now  •  e test search  •  d open configurator  •  q quit"))
-	return m.styles.panel.Width(max(44, m.width-4)).Render(b.String())
+	return m.screen("Setup complete", b.String(), m.errMsg, actions...)
 }
