@@ -35,6 +35,29 @@ func TestDefaultsAreClosed(t *testing.T) {
 	}
 }
 
+func TestExtractTimeout(t *testing.T) {
+	cases := []struct {
+		name  string
+		index string
+		want  time.Duration
+	}{
+		{"default", "", 5 * time.Minute},
+		{"existing override", "[index]\nextract_timeout=\"2m\"\n", 2 * time.Minute},
+		{"longer override", "[index]\nextract_timeout=\"10m\"\n", 10 * time.Minute},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := load(t, oneCollection+tc.index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Index.ExtractTimeout.Duration; got != tc.want {
+				t.Errorf("extract_timeout = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRejects(t *testing.T) {
 	cases := map[string]struct{ body, want string }{
 		"no collections":          {"", "at least one"},
@@ -81,8 +104,12 @@ func TestExampleConfig(t *testing.T) {
 	if !bytes.Equal(b, Example) {
 		t.Fatal("internal/config/example.toml differs from roost.example.toml")
 	}
-	if _, err := load(t, string(b)); err != nil {
+	c, err := load(t, string(b))
+	if err != nil {
 		t.Fatalf("as shipped: %v", err)
+	}
+	if got, want := c.Index.ExtractTimeout.Duration, Default().Index.ExtractTimeout.Duration; got != want {
+		t.Errorf("example extract_timeout = %v, want default %v", got, want)
 	}
 	var enabled []string
 	for line := range strings.SplitSeq(string(b), "\n") {
@@ -93,7 +120,7 @@ func TestExampleConfig(t *testing.T) {
 		}
 		enabled = append(enabled, line)
 	}
-	c, err := load(t, strings.Join(enabled, "\n"))
+	c, err = load(t, strings.Join(enabled, "\n"))
 	if err != nil {
 		t.Fatalf("with options on: %v", err)
 	}

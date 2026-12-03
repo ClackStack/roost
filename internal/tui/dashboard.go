@@ -163,7 +163,7 @@ func allSettings() []settingSpec {
 			},
 		},
 		{
-			section: "index", key: "extract_timeout", hint: "per-file sandbox timeout (e.g. 2m)", kind: kindDuration,
+			section: "index", key: "extract_timeout", hint: "per-file sandbox timeout (e.g. 5m)", kind: kindDuration,
 			get: func(c *config.Config) string { return c.Index.ExtractTimeout.Duration.String() },
 			set: func(c *config.Config, v string) error {
 				d, err := time.ParseDuration(v)

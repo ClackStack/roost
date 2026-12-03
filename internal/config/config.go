@@ -133,7 +133,7 @@ func Default() Config {
 			Workers:        max(1, runtime.NumCPU()/2),
 			MaxFileMB:      512,
 			MaxTextMB:      64,
-			ExtractTimeout: Duration{2 * time.Minute},
+			ExtractTimeout: Duration{5 * time.Minute},
 			WorkerMemoryMB: 4096,
 		},
 		Embeddings: Embeddings{BatchSize: 32, Timeout: Duration{60 * time.Second}},

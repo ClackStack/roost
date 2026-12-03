@@ -127,6 +127,12 @@ not fully index:
 | `failed` | Corrupt, or the parser crashed or timed out |
 | `(truncated)` | More text than `index.max_text_mb`; the start was kept |
 
+The default extraction timeout is 5 minutes per file. Upgrades keep any
+explicit setting, such as `"2m"` in an existing config. For large documents on
+a slow server, set `extract_timeout = "10m"` under `[index]` and restart Roost.
+To retry a file that already timed out, rename it within its collection and let
+Roost rescan. Changing only the file's timestamp won't trigger extraction.
+
 ## Search
 
 Search uses BM25 with stemming, so "acquisition" finds "acquisitions". Use

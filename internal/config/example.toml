@@ -21,7 +21,7 @@ watch_debounce = "5s"
 # workers = 4             # default: half the CPUs
 max_file_mb = 512         # larger files are recorded as too_large
 max_text_mb = 64          # text kept per file; longer files are flagged truncated
-extract_timeout = "2m"    # per file
+extract_timeout = "5m"    # per file
 worker_memory_mb = 4096   # per extraction process
 
 # A collection is the unit of access control: tokens are granted collections,
